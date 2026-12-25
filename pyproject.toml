@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ieee24-cascade-dataset"
+version = "0.1.0"
+description = "Proxy-free AC-QSS cascading failure sequence dataset generator for IEEE 24-bus"
+requires-python = ">=3.10"
+dependencies = [
+    "pandapower>=2.14.11",
+    "numpy>=1.26.4",
+    "scipy>=1.13.1",
+    "pandas>=2.2.2",
+    "pyarrow>=16.1.0",
+    "networkx>=3.3",
+    "pyyaml>=6.0.1",
+    "tqdm>=4.66.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.2",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

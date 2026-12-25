@@ -1,0 +1,15 @@
+Metadata-Version: 2.4
+Name: ieee24-cascade-dataset
+Version: 0.1.0
+Summary: Proxy-free AC-QSS cascading failure sequence dataset generator for IEEE 24-bus
+Requires-Python: >=3.10
+Requires-Dist: pandapower>=2.14.11
+Requires-Dist: numpy>=1.26.4
+Requires-Dist: scipy>=1.13.1
+Requires-Dist: pandas>=2.2.2
+Requires-Dist: pyarrow>=16.1.0
+Requires-Dist: networkx>=3.3
+Requires-Dist: pyyaml>=6.0.1
+Requires-Dist: tqdm>=4.66.4
+Provides-Extra: dev
+Requires-Dist: pytest>=8.2.2; extra == "dev"

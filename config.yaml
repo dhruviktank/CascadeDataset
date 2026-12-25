@@ -1,0 +1,44 @@
+dataset_version: "v0.1"
+seed: 42
+
+paths:
+  raw_operating_points: "data/raw/ieee24_operating_points.parquet"
+  output_dir: "data/processed"
+
+base_case_filter:
+  v_min_pu: 0.949
+  v_max_pu: 1.051
+  max_pre_loading_pct: 100.1
+
+simulator:
+  dP_limit: 0.15            # Max relative P mismatch before UFLS / gen trip
+  P_overhead: 0.05          # Loss margin reserved during UFLS
+  v_min_pu: 0.90            # Local bus UVLS threshold
+  uvls_per_step: 0.05       # Fraction of initial bus load shed per UVLS step
+  uvls_max_steps: 5         # Max UVLS steps before disconnecting bus load
+  overload_pct: 100.0       # Thermal branch trip threshold (%)
+  trip_mode: "single_max"   # "single_max" for unambiguous sequence order
+  max_depth: 30
+  record_intermediate_states: true   # Emit step_states.parquet
+  log_no_cascade_steps: false        # Set true to also log stage-1 STABLE states
+
+sampling:
+  max_snapshots: 2000                  # Set null (with snapshot_strategy: "all") for all 34,834
+  snapshot_strategy: "stratified_load" # "all" | "stratified_load" | "uniform"
+  n_load_bins: 10
+  run_n1: true                         # Exhaustive 38 N-1 branches per snapshot
+  n2_per_snapshot: 50                  # Set 703 for exhaustive N-2, 0 to disable
+  use_random_chemistry: false
+  rc_target_k: 2
+  rc_sets_per_snapshot: 10
+
+splits:
+  block_days: 7             # Contiguous temporal block length
+  buffer_hours: 24          # Gap dropped between different temporal splits
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+
+execution:
+  num_workers: 4            # Matches Apple M1's 4 performance cores
+  chunk_size: 250
