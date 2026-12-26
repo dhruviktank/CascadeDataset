@@ -10,7 +10,8 @@ import pandas as pd
 import pandapower as pp
 import pyarrow as pa
 import pyarrow.parquet as pq
-
+from pandapower.pypower.idx_brch import BR_B, BR_R, BR_X, TAP
+from pandapower.converter.pypower.to_ppc import to_ppc
 
 ElemType = Literal["line", "trafo"]
 
@@ -23,6 +24,10 @@ class BranchRecord:
     from_bus: int
     to_bus: int
     rate_a_mva: float
+    r_pu: float = 0.0
+    x_pu: float = 0.0
+    b_pu: float = 0.0
+    tap_ratio: float = 1.0
 
 
 class BranchMap:
@@ -47,6 +52,7 @@ class BranchMap:
 
     def all_ids(self) -> list[int]:
         return [r.branch_id for r in self.records]
+
 
 def build_base_ieee24() -> pp.pandapowerNet:
     """
@@ -73,8 +79,12 @@ def build_base_ieee24() -> pp.pandapowerNet:
         for idx, row in net.gen.iterrows():
             b = int(row["bus"])
             if b in sgen_q_min_by_bus.index and b not in seen_gen_buses:
-                net.gen.loc[idx, "min_q_mvar"] = float(row["min_q_mvar"]) + float(sgen_q_min_by_bus.loc[b])
-                net.gen.loc[idx, "max_q_mvar"] = float(row["max_q_mvar"]) + float(sgen_q_max_by_bus.loc[b])
+                net.gen.loc[idx, "min_q_mvar"] = float(row["min_q_mvar"]) + float(
+                    sgen_q_min_by_bus.loc[b]
+                )
+                net.gen.loc[idx, "max_q_mvar"] = float(row["max_q_mvar"]) + float(
+                    sgen_q_max_by_bus.loc[b]
+                )
                 seen_gen_buses.add(b)
 
         seen_eg_buses: set[int] = set()
@@ -82,9 +92,13 @@ def build_base_ieee24() -> pp.pandapowerNet:
             b = int(row["bus"])
             if b in sgen_q_min_by_bus.index and b not in seen_eg_buses:
                 if "min_q_mvar" in net.ext_grid.columns and pd.notna(row["min_q_mvar"]):
-                    net.ext_grid.loc[idx, "min_q_mvar"] = float(row["min_q_mvar"]) + float(sgen_q_min_by_bus.loc[b])
+                    net.ext_grid.loc[idx, "min_q_mvar"] = float(row["min_q_mvar"]) + float(
+                        sgen_q_min_by_bus.loc[b]
+                    )
                 if "max_q_mvar" in net.ext_grid.columns and pd.notna(row["max_q_mvar"]):
-                    net.ext_grid.loc[idx, "max_q_mvar"] = float(row["max_q_mvar"]) + float(sgen_q_max_by_bus.loc[b])
+                    net.ext_grid.loc[idx, "max_q_mvar"] = float(row["max_q_mvar"]) + float(
+                        sgen_q_max_by_bus.loc[b]
+                    )
                 seen_eg_buses.add(b)
 
         net.sgen["min_q_mvar"] = 0.0
@@ -93,8 +107,78 @@ def build_base_ieee24() -> pp.pandapowerNet:
     return net
 
 
+def fast_clone_net(net: pp.pandapowerNet) -> pp.pandapowerNet:
+    """Fast pandapowerNet clone compatible with pandapower 2.x and 3.x."""
+    data: dict[str, Any] = {}
+    for key, val in net.items():
+        if isinstance(val, pd.DataFrame):
+            data[key] = val.copy(deep=True) if not val.empty else val.copy(deep=False)
+        elif key == "_ppc":
+            data[key] = None
+        elif isinstance(val, dict):
+            data[key] = val.copy()
+        else:
+            data[key] = val
+    return pp.pandapowerNet(data)
+
+
+def _extract_ppc_branch_params(
+    net: pp.pandapowerNet,
+) -> tuple[
+    dict[int, tuple[float, float, float, float]],
+    dict[int, tuple[float, float, float, float]],
+]:
+    """
+    Convert a clean copy of `net` to PYPOWER/MATPOWER ppc (PI trafo model) and
+    return per-element (r_pu, x_pu, b_pu, tap_ratio) dicts for lines and trafos.
+    """
+    work_net = fast_clone_net(net)
+    if not work_net.line.empty:
+        work_net.line["in_service"] = True
+    if not work_net.trafo.empty:
+        work_net.trafo["in_service"] = True
+
+    ppc = to_ppc(
+        work_net,
+        calculate_voltage_angles=True,
+        trafo_model="pi",
+        init="flat",
+        check_connectivity=False,
+    )
+    branch_arr = ppc["branch"]
+    lookups = work_net.get("_pd2ppc_lookups") or {}
+    branch_lookup = lookups.get("branch", {}) if isinstance(lookups, dict) else {}
+
+    line_params: dict[int, tuple[float, float, float, float]] = {}
+    if not work_net.line.empty:
+        l_start = branch_lookup["line"][0] if "line" in branch_lookup else 0
+        for offset, idx in enumerate(work_net.line.index):
+            brow = branch_arr[l_start + offset]
+            r_pu = float(np.real(brow[BR_R]))
+            x_pu = float(np.real(brow[BR_X]))
+            b_pu = float(np.real(brow[BR_B]))
+            raw_tap = float(np.real(brow[TAP]))
+            tap_ratio = 1.0 if abs(raw_tap) < 1e-12 else raw_tap
+            line_params[int(idx)] = (r_pu, x_pu, b_pu, tap_ratio)
+
+    trafo_params: dict[int, tuple[float, float, float, float]] = {}
+    if not work_net.trafo.empty:
+        t_start = branch_lookup["trafo"][0] if "trafo" in branch_lookup else len(work_net.line)
+        for offset, idx in enumerate(work_net.trafo.index):
+            brow = branch_arr[t_start + offset]
+            r_pu = float(np.real(brow[BR_R]))
+            x_pu = float(np.real(brow[BR_X]))
+            b_pu = float(np.real(brow[BR_B]))
+            raw_tap = float(np.real(brow[TAP]))
+            tap_ratio = 1.0 if abs(raw_tap) < 1e-12 else raw_tap
+            trafo_params[int(idx)] = (r_pu, x_pu, b_pu, tap_ratio)
+
+    return line_params, trafo_params
+
+
 def build_topology_map(net: pp.pandapowerNet) -> BranchMap:
-    """Create canonical 0..N-1 branch IDs ordered by sorted line indices, then trafo indices."""
+    """Create canonical 0..N-1 branch IDs with static per-unit electrical parameters."""
+    line_params, trafo_params = _extract_ppc_branch_params(net)
     records: list[BranchRecord] = []
     bid = 0
 
@@ -103,6 +187,7 @@ def build_topology_map(net: pp.pandapowerNet) -> BranchMap:
         vn_kv = float(net.bus.loc[int(row["from_bus"]), "vn_kv"])
         max_i_ka = float(row["max_i_ka"])
         rate_a_mva = float(np.sqrt(3.0) * vn_kv * max_i_ka)
+        r_pu, x_pu, b_pu, tap_ratio = line_params[int(idx)]
         records.append(
             BranchRecord(
                 branch_id=bid,
@@ -111,12 +196,17 @@ def build_topology_map(net: pp.pandapowerNet) -> BranchMap:
                 from_bus=int(row["from_bus"]),
                 to_bus=int(row["to_bus"]),
                 rate_a_mva=round(rate_a_mva, 4),
+                r_pu=round(r_pu, 8),
+                x_pu=round(x_pu, 8),
+                b_pu=round(b_pu, 8),
+                tap_ratio=round(tap_ratio, 8),
             )
         )
         bid += 1
 
     for idx in sorted(net.trafo.index):
         row = net.trafo.loc[idx]
+        r_pu, x_pu, b_pu, tap_ratio = trafo_params[int(idx)]
         records.append(
             BranchRecord(
                 branch_id=bid,
@@ -125,6 +215,10 @@ def build_topology_map(net: pp.pandapowerNet) -> BranchMap:
                 from_bus=int(row["hv_bus"]),
                 to_bus=int(row["lv_bus"]),
                 rate_a_mva=round(float(row["sn_mva"]), 4),
+                r_pu=round(r_pu, 8),
+                x_pu=round(x_pu, 8),
+                b_pu=round(b_pu, 8),
+                tap_ratio=round(tap_ratio, 8),
             )
         )
         bid += 1
@@ -135,6 +229,7 @@ def build_topology_map(net: pp.pandapowerNet) -> BranchMap:
 def save_topology(net: pp.pandapowerNet, branch_map: BranchMap, path: str | Path) -> None:
     payload = {
         "system": "case24_ieee_rts",
+        "base_mva": float(net.sn_mva),
         "num_buses": int(len(net.bus)),
         "num_branches": len(branch_map),
         "num_lines": int(len(net.line)),
@@ -154,6 +249,10 @@ def save_topology(net: pp.pandapowerNet, branch_map: BranchMap, path: str | Path
                 "from_bus": r.from_bus,
                 "to_bus": r.to_bus,
                 "rate_a_mva": r.rate_a_mva,
+                "r_pu": r.r_pu,
+                "x_pu": r.x_pu,
+                "b_pu": r.b_pu,
+                "tap_ratio": r.tap_ratio,
             }
             for r in branch_map.records
         ],
@@ -174,24 +273,14 @@ def load_topology(path: str | Path) -> BranchMap:
             from_bus=int(b["from_bus"]),
             to_bus=int(b["to_bus"]),
             rate_a_mva=float(b["rate_a_mva"]),
+            r_pu=float(b.get("r_pu", 0.0)),
+            x_pu=float(b.get("x_pu", 0.0)),
+            b_pu=float(b.get("b_pu", 0.0)),
+            tap_ratio=float(b.get("tap_ratio", 1.0)),
         )
         for b in data["branches"]
     ]
     return BranchMap(records)
-
-def fast_clone_net(net: pp.pandapowerNet) -> pp.pandapowerNet:
-    """Fast pandapowerNet clone compatible with pandapower 2.x and 3.x."""
-    data: dict[str, Any] = {}
-    for key, val in net.items():
-        if isinstance(val, pd.DataFrame):
-            data[key] = val.copy(deep=True) if not val.empty else val.copy(deep=False)
-        elif key == "_ppc":
-            data[key] = None
-        elif isinstance(val, dict):
-            data[key] = val.copy()
-        else:
-            data[key] = val
-    return pp.pandapowerNet(data)
 
 
 def apply_operating_point(
