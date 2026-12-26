@@ -89,13 +89,12 @@ def _assign_block_temporal_splits(
 
     return out_split
 
-
 def _assign_unseen_contingency_splits(
     init_branch_series: pd.Series, cfg: SplitConfig
 ) -> pd.Series:
     """Partition unique initiating contingency sets into disjoint train/val/test groups."""
-    keys = init_branch_series.apply(lambda lst: tuple(sorted(int(x) for x in lst)))
-    unique_keys = sorted(keys.unique())
+    keys = [tuple(sorted(int(x) for x in lst)) for lst in init_branch_series]
+    unique_keys = sorted(set(keys))
 
     rng = np.random.default_rng(cfg.seed)
     perm = rng.permutation(len(unique_keys))
@@ -114,8 +113,11 @@ def _assign_unseen_contingency_splits(
         else:
             key_to_split[k] = "test"
 
-    return keys.map(key_to_split)
-
+    return pd.Series(
+        [key_to_split[k] for k in keys],
+        index=init_branch_series.index,
+        dtype="object",
+    )
 
 def build_splits(sequences_df: pd.DataFrame, cfg: SplitConfig) -> pd.DataFrame:
     """Create leak-free temporal and unseen-contingency split assignments."""
